@@ -1,0 +1,123 @@
+# =============================================================================
+# SIEI - Sistema de Identificación de Estado de Infraestructura
+# =============================================================================
+# Edita este archivo antes de correr el sistema.
+# Para iniciar el análisis ejecuta: python run_analysis.py
+# Para procesar el mosaico completo:  python run_analysis.py --full
+# =============================================================================
+
+
+# ── Datos de entrada ──────────────────────────────────────────────────────────
+# Ruta al archivo .tif del vuelo drone.
+# Puedes usar ruta absoluta o solo el nombre si el .tif está en esta misma carpeta.
+tif_path: ""
+
+# Carpeta donde se guardarán todos los resultados (se crea automáticamente).
+output_dir: ""
+
+
+# ── Resolución del grid de zonificación (teselas) ─────────────────────────────
+tiling:
+  tile_size_meters: 50        # Tamaño de cada tesela en metros (ej: 25, 50, 100, 200)
+  overlap_meters: 10          # Solapamiento entre teselas contiguas en metros
+  min_valid_coverage: 0.70    # Fracción mínima de píxeles válidos para procesar un tile (0.0 - 1.0)
+  image_size_px: 1024          # Resolución de las imágenes enviadas al modelo (en píxeles)
+
+
+# ── Modelo de Visión ───────────────────────────────────────────────────────────
+api:
+  key: ""                               # <-- Coloca aquí tu API key
+  url: "https://opencode.ai/zen/go/v1/chat/completions"   # Endpoint del proveedor
+  model: "minimax-m3"                                      # Modelo a usar (ej: minimax-m3, gpt-4o, claude-3-5-sonnet-20241022)
+  temperature: 0.1             # Temperatura del modelo (0.0 = más determinista)
+  max_workers: 8               # Hilos paralelos de procesamiento
+  timeout_seconds: 900          # Timeout por llamada a la API (15 minutos)
+  max_retries: 4               # Reintentos ante error de red o rate limit
+
+
+# ── Prompt del sistema ────────────────────────────────────────────────────────
+# Este prompt es enviado al modelo junto con cada par de imágenes (antes/después).
+# Puedes modificarlo para adaptar el análisis a otro tipo de evento o infraestructura.
+prompt: |
+  # CONTEXTO
+  Analiza este par de imágenes de una zona urbana afectada por un sismo para evaluar los daños en la infraestructura.
+  - IMAGEN 1 (ANTES / PRE-EVENTO): Imagen satelital de referencia (ArcGIS) tomada antes del sismo. Úsala como la referencia geométrica y espacial única.
+  - IMAGEN 2 (DESPUÉS / POST-EVENTO): Imagen de dron de muy alta resolución tomada después del sismo. Úsala exclusivamente para evaluar el estado y severidad del daño.
+
+  # REGLAS DE GEOLOCALIZACIÓN
+  - REFERENCIA ESPACIAL ÚNICA: Estima las coordenadas (x, y) relativas basándote exclusivamente en la geometría de la IMAGEN 1. La esquina superior izquierda de la IMAGEN 1 es (0,0) y la inferior derecha es (100,100).
+  - REGLA DE UN SOLO PUNTO POR EDIFICACIÓN: Si una edificación es muy grande (ej. un gran galpón industrial, un edificio largo o un bloque residencial), debes estimar UN ÚNICO PUNTO (x, y) en su centro absoluto. Está estrictamente prohibido colocar múltiples puntos o fraccionar una misma edificación en múltiples registros.
+
+  # CRITERIOS DE CLASIFICACIÓN DE DAÑO (ESTADO)
+  Determina el estado de cada edificación utilizando estrictamente uno de los siguientes valores:
+  - "derrumbado": Edificación colapsada por completo, escombros masivos, pérdida total de forma en la IMAGEN 2 en comparación con la IMAGEN 1.
+  - "posiblemente afectado": Daños visibles en techos, grietas, colapso parcial, escombros alrededor. IMPORTANTE: Si la aparente destrucción o deformación puede deberse a distorsiones ópticas, fallas de costura de la ortofoto, desenfoques o efectos de perspectiva de la cámara del dron en la IMAGEN 2, NO la clasifiques como "derrumbado"; utiliza "posiblemente afectado" por precaución para no comprometer el reporte.
+  - "no afectado": Edificación en pie, sin daños estructurales visibles.
+  - "revision humana": Sombras, nubes, árboles que obstruyen la vista, u otras anomalías difíciles de clasificar.
+
+  # DEFINICIÓN ESTRICTA DE ENUMS
+  - "tipo": Debe ser exactamente uno de: ["casa", "edificio", "galpon", "otro"].
+  - "estado": Debe ser exactamente uno de: ["no afectado", "posiblemente afectado", "derrumbado", "revision humana"].
+
+  # FILTROS DE EXCLUSIÓN ESTRICTOS
+  - EXCLUSIÓN ABSOLUTA DE CANCHAS Y ESTACIONAMIENTOS: Las canchas deportivas (tenis, baloncesto, fútbol, etc.) y los estacionamientos pavimentados o calzadas son superficies planas a nivel del suelo. Aunque en la IMAGEN 1 (satelital de baja resolución) puedan confundirse con techos por sus formas rectangulares o colores, en la IMAGEN 2 (dron de alta resolución) es evidente que son planos y no tienen volumen ni paredes. NO DEBES colocar ningún punto sobre canchas de tenis, canchas multideportivas, calzadas de concreto, estacionamientos ni patios de asfalto.
+  - OTRAS EXCLUSIONES: Omitir completamente piscinas/albercas y sus cubiertas, containers/módulos metálicos temporales, tanques de agua exentos o casetas de servicios extremadamente pequeñas.
+  - Si el recorte de dron (IMAGEN 2) está mayormente en negro (sin datos) en la ubicación de la edificación, NO la registres.
+  - Si no hay edificaciones válidas en el recorte, devuelve: {"infraestructuras": []}.
+
+  # FORMATO DE SALIDA (JSON REESTRUCTURADO PARA RAZONAMIENTO PREVIO)
+  Devuelve EXCLUSIVAMENTE un objeto JSON con la estructura indicada a continuación. Es sumamente importante que el campo "explicacion" esté al inicio de cada objeto de infraestructura para realizar un razonamiento previo (Chain of Thought) antes de clasificar:
+
+  {
+    "infraestructuras": [
+      {
+        "explicacion": "El edificio con techo blanco que existía en la IMAGEN 1 aparece completamente colapsado, con escombros dispersos y pérdida total de forma en la IMAGEN 2.",
+        "tipo": "edificio",
+        "estado": "derrumbado",
+        "x": 45.2,
+        "y": 60.1,
+        "confianza": 0.95
+      }
+    ]
+  }
+
+
+# ── Configuración de Verificación (Moore 3x3 y Deduplicación) ─────────────────
+verificacion:
+  modo: "dos_pasos"           # "dos_pasos" | "un_paso"
+  image_size_px: 1024         # Tamaño de imagen para el contexto ampliado 3x3
+
+
+# ── Prompt de Verificación (Solo detección estructural en área ampliada) ──────
+prompt_verificacion: |
+  # CONTEXTO
+  Analiza este par de imágenes de una zona urbana para identificar edificaciones.
+  - IMAGEN 1 (ANTES / PRE-EVENTO): Imagen satelital de referencia (ArcGIS) tomada antes. Úsala como la referencia geométrica y espacial única.
+  - IMAGEN 2 (DESPUÉS / POST-EVENTO): Imagen de dron de muy alta resolución tomada después. Úsala para validar y descartar falsos positivos.
+
+  # REGLAS DE GEOLOCALIZACIÓN
+  - REFERENCIA ESPACIAL ÚNICA: Estima las coordenadas (x, y) relativas basándote exclusivamente en la geometría de la IMAGEN 1. La esquina superior izquierda de la IMAGEN 1 es (0,0) y la inferior derecha es (100,100).
+  - REGLA DE UN SOLO PUNTO POR EDIFICACIÓN: Si una edificación es muy grande (ej. un gran galpón industrial, un edificio largo o un bloque residencial), debes colocar UN ÚNICO PUNTO (x, y) en su centro absoluto. Queda estrictamente prohibido colocar múltiples puntos o fraccionar una misma edificación en múltiples registros.
+
+  # DEFINICIÓN ESTRICTA DE ENUMS
+  - "tipo": Debe ser exactamente uno de: ["casa", "edificio", "galpon", "otro"].
+
+  # FILTROS DE EXCLUSIÓN ESTRICTOS
+  - EXCLUSIÓN ABSOLUTA DE CANCHAS Y ESTACIONAMIENTOS: Las canchas deportivas (tenis, baloncesto, fútbol, etc.) y los estacionamientos pavimentados o calzadas son superficies planas a nivel del suelo. Aunque en la IMAGEN 1 puedan confundirse con techos, en la IMAGEN 2 (dron de alta resolución) es evidente que son planos y no tienen volumen ni paredes. NO DEBES colocar ningún punto sobre canchas de tenis, canchas multideportivas, calzadas de concreto, estacionamientos ni patios de asfalto.
+  - OTRAS EXCLUSIONES: Omitir completamente piscinas, containers temporales y casetas extremadamente pequeñas.
+  - Si el recorte de dron (IMAGEN 2) está mayormente en negro (sin datos) en la ubicación de la edificación, NO la registres.
+  - Si no hay edificaciones válidas en el recorte, devuelve: {"infraestructuras": []}.
+
+  # FORMATO DE SALIDA (JSON REESTRUCTURADO PARA RAZONAMIENTO PREVIO)
+  Devuelve EXCLUSIVAMENTE un objeto JSON con la estructura indicada a continuación. Es sumamente importante que el campo "explicacion" esté al inicio de cada objeto de infraestructura para realizar un razonamiento previo (Chain of Thought) antes de geolocalizar:
+
+  {
+    "infraestructuras": [
+      {
+        "explicacion": "Estructura residencial de forma rectangular con techo de teja roja visible en el cuadrante superior izquierdo de la IMAGEN 1, confirmada y visible en la IMAGEN 2.",
+        "tipo": "casa",
+        "x": 45.2,
+        "y": 60.1
+      }
+    ]
+  }

@@ -1,0 +1,20 @@
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+
+# Output and large files
+*.tif
+*.zip
+*.exe
+*.log
+resultados_*/
+results/
