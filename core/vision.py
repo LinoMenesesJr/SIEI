@@ -99,7 +99,7 @@ class APIRotator:
 # Llamada al modelo
 # ---------------------------------------------------------------------------
 
-def call_vision_model(ref_b64, post_b64, prompt, cfg):
+def call_vision_model(ref_b64, post_b64, prompt, cfg, main_cfg=None):
     """
     Envía las dos imágenes (antes/después) al modelo de visión junto con el prompt.
     Soporta paso de un APIRotator para alternar automáticamente en caso de fallas.
@@ -109,6 +109,7 @@ def call_vision_model(ref_b64, post_b64, prompt, cfg):
         post_b64  : imagen drone POST-EVENTO en base64
         prompt    : string con las instrucciones para el modelo
         cfg       : dict de configuración API o una instancia de APIRotator
+        main_cfg  : dict de configuración principal (contiene configs de Telegram)
 
     Retorna:
         (eval_res, usage, error)
@@ -185,10 +186,45 @@ def call_vision_model(ref_b64, post_b64, prompt, cfg):
             is_rate_limit = (status_code == 429) or ("429" in last_error)
             is_permanent = (status_code in [401, 403]) or ("401" in last_error) or ("403" in last_error)
 
+            # Notificar error a Telegram
+            if main_cfg and main_cfg.get("telegram", {}).get("enabled", False):
+                try:
+                    tg_token = main_cfg["telegram"]["token"]
+                    tg_chat_id = main_cfg["telegram"]["chat_id"]
+                    err_type = "Rate Limit (429)" if is_rate_limit else "API Error"
+                    alert_text = (
+                        f"⚠️ <b>SIEI Alerta API:</b>\n"
+                        f"• URL: <code>{active_cfg['url']}</code>\n"
+                        f"• Modelo: {active_cfg['model']}\n"
+                        f"• Tipo de Error: {err_type}\n"
+                        f"• Detalle: <code>{last_error[:200]}</code>\n"
+                        f"• Intento: {attempt + 1}/{max_retries}"
+                    )
+                    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+                    requests.post(url, json={"chat_id": tg_chat_id, "text": alert_text, "parse_mode": "HTML"}, timeout=5)
+                except Exception:
+                    pass
+
             if hasattr(cfg, "mark_failed"):
                 # Notificar fallo. Si no es un error permanente, se acumula el fallo
                 # para tolerar caídas temporales de conexión o pérdida de paquetes.
+                old_active = active_cfg
                 cfg.mark_failed(active_cfg, is_permanent=is_permanent)
+                new_active = cfg.get_current_config()
+                if old_active is not new_active and main_cfg and main_cfg.get("telegram", {}).get("enabled", False):
+                    try:
+                        tg_token = main_cfg["telegram"]["token"]
+                        tg_chat_id = main_cfg["telegram"]["chat_id"]
+                        rot_text = (
+                            f"🔄 <b>SIEI - Rotación de API:</b>\n"
+                            f"La API anterior falló. Cambiando a:\n"
+                            f"• URL: <code>{new_active['url']}</code>\n"
+                            f"• Modelo: {new_active['model']}"
+                        )
+                        url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+                        requests.post(url, json={"chat_id": tg_chat_id, "text": rot_text, "parse_mode": "HTML"}, timeout=5)
+                    except Exception:
+                        pass
 
             wait = (30 if is_rate_limit else 5) * (attempt + 1)
             if attempt < max_retries - 1:

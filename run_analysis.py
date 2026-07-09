@@ -194,7 +194,7 @@ def check_and_reproject_tif(tif_path, output_dir):
 # =============================================================================
 
 def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size_lat, cols, rows,
-                 tif_path, ref_mosaico_path, temp_dir, api_cfg, prompt, prompt_verificacion, verif_cfg):
+                 tif_path, ref_mosaico_path, temp_dir, api_cfg, prompt, prompt_verificacion, verif_cfg, main_cfg=None):
     """
     Procesa una tesela individual usando el nuevo flujo con contexto 3x3 y
     deduplicación por zona núcleo geométrica.
@@ -286,7 +286,7 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
             error = None
         else:
             eval_res, usage, error = vision.call_vision_model(
-                ref_3x3_b64, post_3x3_b64, prompt, api_cfg
+                ref_3x3_b64, post_3x3_b64, prompt, api_cfg, main_cfg=main_cfg
             )
         if usage:
             total_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
@@ -338,7 +338,7 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
             error = None
         else:
             eval_res, usage, error = vision.call_vision_model(
-                ref_3x3_b64, post_3x3_b64, prompt_verificacion, api_cfg
+                ref_3x3_b64, post_3x3_b64, prompt_verificacion, api_cfg, main_cfg=main_cfg
             )
         if usage:
             total_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
@@ -415,7 +415,7 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
                 error_f = None
             else:
                 eval_res_f, usage_f, error_f = vision.call_vision_model(
-                    ref_focus_b64, post_focus_b64, prompt, api_cfg
+                    ref_focus_b64, post_focus_b64, prompt, api_cfg, main_cfg=main_cfg
                 )
             if usage_f:
                 total_usage["prompt_tokens"] += usage_f.get("prompt_tokens", 0)
@@ -772,7 +772,7 @@ def main():
         futures = {
             executor.submit(
                 process_tile, t, bounds, step_lon, step_lat, tile_size_lon, tile_size_lat, cols, rows,
-                tif_path, ref_mosaico_path, output_dirs["temp"], api_cfg, prompt, prompt_verificacion, verif_cfg
+                tif_path, ref_mosaico_path, output_dirs["temp"], api_cfg, prompt, prompt_verificacion, verif_cfg, cfg
             ): t
             for t in tiles_to_process
         }
