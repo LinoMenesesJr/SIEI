@@ -1,0 +1,10 @@
+version: '3.8'
+
+services:
+  siei:
+    build: .
+    volumes:
+      # Monta la carpeta actual para acceder a config.yaml, apis.json, el .tif y guardar resultados
+      - .:/app
+    # Por defecto corre sin argumentos adicionales (usa los defaults de run_analysis.py)
+    command: []

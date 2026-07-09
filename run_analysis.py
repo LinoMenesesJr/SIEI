@@ -17,13 +17,17 @@ import time
 import glob
 import re
 import yaml
+import json
 import pandas as pd
 import rasterio
+from rasterio.warp import calculate_default_transform, reproject, Resampling
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Módulos SIEI
 from core import tiling, imagery, vision, database, reports
+
+MOCK_MODE = False
 
 
 # =============================================================================
@@ -39,12 +43,40 @@ def load_config(config_path="config.yaml"):
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
-    # Validar que la API key no sea el valor por defecto
-    api_key = cfg.get("api", {}).get("key", "")
-    if not api_key or api_key == "sk-tu-api-key-aqui":
-        print("[ERROR] Debes configurar tu API key en config.yaml antes de ejecutar.")
-        sys.exit(1)
+    # Intentar cargar desde apis.json si existe en la misma carpeta o el directorio actual
+    apis = []
+    config_dir = os.path.dirname(os.path.abspath(config_path))
+    json_path = os.path.join(config_dir, "apis.json")
+    if not os.path.exists(json_path) and os.path.exists("apis.json"):
+        json_path = "apis.json"
 
+    if os.path.exists(json_path):
+        try:
+            with open(json_path, "r", encoding="utf-8") as f:
+                json_data = json.load(f)
+                if isinstance(json_data, dict) and "apis" in json_data:
+                    apis = json_data["apis"]
+                    print(f"[INFO] Se cargó el pool de APIs desde {json_path} ({len(apis)} APIs encontradas).")
+        except Exception as e:
+            print(f"[WARNING] No se pudo leer {json_path}: {e}")
+
+    # Si no se cargó nada desde apis.json, usar la configuración del yaml
+    if not apis:
+        if "apis" in cfg:
+            apis = cfg["apis"]
+        elif "api" in cfg:
+            if isinstance(cfg["api"], list):
+                apis = cfg["api"]
+            elif isinstance(cfg["api"], dict):
+                apis = [cfg["api"]]
+
+    valid_apis = []
+    if isinstance(apis, list):
+        for item in apis:
+            if isinstance(item, dict):
+                valid_apis.append(item)
+
+    cfg["_valid_apis"] = valid_apis
     return cfg
 
 
@@ -55,18 +87,21 @@ def resolve_tif_path(cfg, config_dir):
     Si solo se indica un nombre, busca también en el directorio actual.
     """
     tif_raw = cfg.get("tif_path", "")
+    if not tif_raw:
+        # Ir directo a auto-detección
+        pass
+    else:
+        if os.path.isabs(tif_raw) and os.path.isfile(tif_raw):
+            return tif_raw
 
-    if os.path.isabs(tif_raw) and os.path.exists(tif_raw):
-        return tif_raw
+        # Ruta relativa al directorio del config
+        candidate = os.path.join(config_dir, tif_raw)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
 
-    # Ruta relativa al directorio del config
-    candidate = os.path.join(config_dir, tif_raw)
-    if os.path.exists(candidate):
-        return os.path.abspath(candidate)
-
-    # Ruta relativa al directorio actual
-    if os.path.exists(tif_raw):
-        return os.path.abspath(tif_raw)
+        # Ruta relativa al directorio actual
+        if os.path.isfile(tif_raw):
+            return os.path.abspath(tif_raw)
 
     # Auto-detección: buscar el único .tif en el directorio del config
     tifs = glob.glob(os.path.join(config_dir, "*.tif")) + \
@@ -85,12 +120,62 @@ def resolve_tif_path(cfg, config_dir):
     sys.exit(1)
 
 
+def check_and_reproject_tif(tif_path, output_dir):
+    """
+    Verifica si el TIF está en WGS84 (EPSG:4326). Si no lo está,
+    lo reproyecta automáticamente a EPSG:4326 y lo guarda en la carpeta temporal.
+    Retorna la ruta al TIF en formato WGS84 (el original o el reproyectado).
+    """
+    with rasterio.open(tif_path) as src:
+        crs = src.crs
+        if crs and crs.to_epsg() == 4326:
+            return tif_path
+
+        print(f"\n[Auto-proyección] CRS detectado: {crs}. Reproyectando a WGS84 (EPSG:4326)...")
+        dst_crs = 'EPSG:4326'
+        
+        # Calcular la transformación y dimensiones para la nueva proyección
+        transform, width, height = calculate_default_transform(
+            src.crs, dst_crs, src.width, src.height, *src.bounds
+        )
+        
+        os.makedirs(output_dir, exist_ok=True)
+        wgs84_tif_path = os.path.join(output_dir, "mosaico_wgs84.tif")
+        
+        # Si ya se reproyectó en una ejecución previa, reusarla
+        if os.path.exists(wgs84_tif_path):
+            print(f"[Auto-proyección] Reusando reproyección existente: {wgs84_tif_path}\n")
+            return wgs84_tif_path
+
+        kwargs = src.meta.copy()
+        kwargs.update({
+            'crs': dst_crs,
+            'transform': transform,
+            'width': width,
+            'height': height
+        })
+
+        with rasterio.open(wgs84_tif_path, 'w', **kwargs) as dst:
+            for i in range(1, src.count + 1):
+                reproject(
+                    source=rasterio.band(src, i),
+                    destination=rasterio.band(dst, i),
+                    src_transform=src.transform,
+                    src_crs=src.crs,
+                    dst_transform=transform,
+                    dst_crs=dst_crs,
+                    resampling=Resampling.bilinear
+                )
+        print(f"[Auto-proyección] Reproyección completada con éxito en: {wgs84_tif_path}\n")
+        return wgs84_tif_path
+
+
 # =============================================================================
 # Función de procesamiento de un tile (ejecutada en paralelo)
 # =============================================================================
 
 def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size_lat, cols, rows,
-                 tif_path, temp_dir, api_cfg, prompt, prompt_verificacion, verif_cfg):
+                 tif_path, ref_mosaico_path, temp_dir, api_cfg, prompt, prompt_verificacion, verif_cfg):
     """
     Procesa una tesela individual usando el nuevo flujo con contexto 3x3 y
     deduplicación por zona núcleo geométrica.
@@ -123,10 +208,15 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
     ref_3x3_path = os.path.join(temp_dir, f"{tile_id}_ref_3x3.png")
     post_3x3_path = os.path.join(temp_dir, f"{tile_id}_post_3x3.png")
 
-    # Generar imágenes 3x3
-    ok_ref = imagery.download_esri_reference(
-        v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max, ref_3x3_path, target_size=target_size_3x3
-    )
+    # Generar imágenes 3x3 (usando el mosaico de referencia local si existe)
+    if ref_mosaico_path and os.path.exists(ref_mosaico_path):
+        ok_ref = imagery.crop_local_reference_tile(
+            ref_mosaico_path, v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max, ref_3x3_path, target_size=target_size_3x3
+        )
+    else:
+        ok_ref = imagery.download_esri_reference(
+            v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max, ref_3x3_path, target_size=target_size_3x3
+        )
     ok_post = imagery.crop_drone_tile(
         tif_path, v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max, post_3x3_path, target_size=target_size_3x3
     )
@@ -160,9 +250,25 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
     final_infraestructuras = []
 
     if mode == "un_paso":
-        eval_res, usage, error = vision.call_vision_model(
-            ref_3x3_b64, post_3x3_b64, prompt, api_cfg
-        )
+        if MOCK_MODE:
+            eval_res = {
+                "infraestructuras": [
+                    {
+                        "explicacion": "Edificación simulada para pruebas (mock).",
+                        "tipo": "casa",
+                        "estado": "no afectado",
+                        "x": 50.0,
+                        "y": 50.0,
+                        "confianza": 0.99
+                    }
+                ]
+            }
+            usage = {"prompt_tokens": 100, "completion_tokens": 50}
+            error = None
+        else:
+            eval_res, usage, error = vision.call_vision_model(
+                ref_3x3_b64, post_3x3_b64, prompt, api_cfg
+            )
         if usage:
             total_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
             total_usage["completion_tokens"] += usage.get("completion_tokens", 0)
@@ -199,9 +305,22 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
     else:
         # Modo "dos_pasos"
         # Paso 1: Detección estructural en 3x3
-        eval_res, usage, error = vision.call_vision_model(
-            ref_3x3_b64, post_3x3_b64, prompt_verificacion, api_cfg
-        )
+        if MOCK_MODE:
+            eval_res = {
+                "infraestructuras": [
+                    {
+                        "x": 50.0,
+                        "y": 50.0,
+                        "tipo": "casa"
+                    }
+                ]
+            }
+            usage = {"prompt_tokens": 100, "completion_tokens": 50}
+            error = None
+        else:
+            eval_res, usage, error = vision.call_vision_model(
+                ref_3x3_b64, post_3x3_b64, prompt_verificacion, api_cfg
+            )
         if usage:
             total_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
             total_usage["completion_tokens"] += usage.get("completion_tokens", 0)
@@ -244,10 +363,11 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
                 target_size=(256, 256)
             )
             
-            # Recortar la de dron (después) de forma local desde el mosaico TIF
-            ok_post_f = imagery.crop_drone_tile(
-                tif_path, b_lon_min, b_lat_min, b_lon_max, b_lat_max,
-                post_focus_path, target_size=(256, 256)
+            # Recortar la de dron (después) de forma local a partir de la imagen 3x3 de contexto ya descargada
+            ok_post_f = imagery.crop_local_subimage(
+                post_3x3_path, v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max,
+                post_focus_path, b_lon_min, b_lat_min, b_lon_max, b_lat_max,
+                target_size=(256, 256)
             )
 
             if not ok_ref_f or not ok_post_f:
@@ -259,9 +379,25 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
             except Exception:
                 continue
 
-            eval_res_f, usage_f, error_f = vision.call_vision_model(
-                ref_focus_b64, post_focus_b64, prompt, api_cfg
-            )
+            if MOCK_MODE:
+                eval_res_f = {
+                    "infraestructuras": [
+                        {
+                            "explicacion": "Clasificación simulada para pruebas (mock).",
+                            "tipo": tipo,
+                            "estado": "no afectado",
+                            "x": 50.0,
+                            "y": 50.0,
+                            "confianza": 0.99
+                        }
+                    ]
+                }
+                usage_f = {"prompt_tokens": 100, "completion_tokens": 50}
+                error_f = None
+            else:
+                eval_res_f, usage_f, error_f = vision.call_vision_model(
+                    ref_focus_b64, post_focus_b64, prompt, api_cfg
+                )
             if usage_f:
                 total_usage["prompt_tokens"] += usage_f.get("prompt_tokens", 0)
                 total_usage["completion_tokens"] += usage_f.get("completion_tokens", 0)
@@ -325,7 +461,7 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
 # Generación de recortes enfocados por edificación (post-procesamiento)
 # =============================================================================
 
-def generate_focused_crops(global_buildings, tif_path, output_dirs):
+def generate_focused_crops(global_buildings, tif_path, ref_mosaico_path, output_dirs):
     """
     Para cada edificación detectada, genera un par de imágenes enfocadas
     (antes/después) centradas en ella con buffer de 20m.
@@ -354,7 +490,7 @@ def generate_focused_crops(global_buildings, tif_path, output_dirs):
         post_out = os.path.join(output_dirs[folder], f"{bid}_despues.png")
 
         imagery.crop_focused_pair(
-            tif_path, blon, blat,
+            tif_path, ref_mosaico_path, blon, blat,
             half_m=20,
             ref_path=ref_out,
             post_path=post_out,
@@ -368,6 +504,8 @@ def generate_focused_crops(global_buildings, tif_path, output_dirs):
 
 def main():
     # ── Argumentos de línea de comandos ──────────────────────────────────────
+    global MOCK_MODE
+    MOCK_MODE = "--mock" in sys.argv
     run_full    = "--full" in sys.argv
     generate_crops = "--crops" in sys.argv
     config_path = next(
@@ -393,14 +531,56 @@ def main():
     if cli_tif:
         cfg["tif_path"] = cli_tif
     if cli_key:
-        if "api" not in cfg:
-            cfg["api"] = {}
-        cfg["api"]["key"] = cli_key
+        if not cfg.get("_valid_apis"):
+            default_api = cfg.get("api", {}) if isinstance(cfg.get("api"), dict) else {}
+            default_api["key"] = cli_key
+            if "url" not in default_api:
+                default_api["url"] = "https://opencode.ai/zen/go/v1/chat/completions"
+            if "model" not in default_api:
+                default_api["model"] = "minimax-m3"
+            cfg["_valid_apis"] = [default_api]
+        else:
+            for api_item in cfg["_valid_apis"]:
+                api_item["key"] = cli_key
+
+    # Validar que tengamos al menos una API key válida
+    final_valid_apis = []
+    for api_item in cfg.get("_valid_apis", []):
+        key = api_item.get("key", "")
+        if key and key != "sk-tu-api-key-aqui":
+            final_valid_apis.append(api_item)
+
+    if not final_valid_apis:
+        if MOCK_MODE:
+            final_valid_apis = [{"key": "mock-key", "url": "http://mock", "model": "mock-model"}]
+        else:
+            print("[ERROR] Debes configurar al menos una API key válida en config.yaml o usar --key antes de ejecutar.")
+            sys.exit(1)
+
+    cfg["_valid_apis"] = final_valid_apis
 
     tif_path   = resolve_tif_path(cfg, config_dir)
     output_dir = cfg.get("output_dir", "resultados")
     if not os.path.isabs(output_dir):
         output_dir = os.path.join(config_dir, output_dir)
+
+    # Auto-reproyección en caso de no estar en WGS84 (EPSG:4326)
+    temp_dir = os.path.join(output_dir, "temp")
+    tif_path = check_and_reproject_tif(tif_path, temp_dir)
+
+    # ── Descargar mosaico de referencia completo ──────────────────────────────
+    ref_mosaico_path = os.path.join(temp_dir, "referencia_completa.tif")
+    ok_ref_mosaico = False
+    try:
+        with rasterio.open(tif_path) as src:
+            bounds = src.bounds
+        ok_ref_mosaico = imagery.download_full_reference_mosaico(bounds, ref_mosaico_path)
+    except Exception as e:
+        print(f"[Warning] No se pudo descargar el mosaico de referencia completo: {e}")
+
+    if not ok_ref_mosaico:
+        print("[Warning] Se continuará con descargas de teselas individuales bajo demanda como fallback.")
+        ref_mosaico_path = None
 
     tile_cfg = cfg.get("tiling", {})
     tile_size_m        = tile_cfg.get("tile_size_meters", 50)
@@ -408,11 +588,20 @@ def main():
     min_valid_coverage = tile_cfg.get("min_valid_coverage", 0.70)
     img_size           = tile_cfg.get("image_size_px", 512)
 
-    api_cfg = cfg.get("api", {})
+    # Inicializar el APIRotator para manejar el agotamiento de APIs
+    api_cfg = vision.APIRotator(cfg["_valid_apis"])
     prompt  = cfg.get("prompt", "")
     prompt_verificacion = cfg.get("prompt_verificacion", "")
     verif_cfg = cfg.get("verificacion", {})
-    max_workers = api_cfg.get("max_workers", 8)
+
+    # Obtener max_workers del archivo de configuración
+    max_workers = 8
+    if "api" in cfg and isinstance(cfg["api"], dict):
+        max_workers = cfg["api"].get("max_workers", max_workers)
+    elif "api" in cfg and isinstance(cfg["api"], list) and cfg["api"]:
+        max_workers = cfg["api"][0].get("max_workers", max_workers)
+    if "apis" in cfg and isinstance(cfg["apis"], list) and cfg["apis"]:
+        max_workers = cfg["apis"][0].get("max_workers", max_workers)
 
     # ── Crear carpetas de salida ──────────────────────────────────────────────
     output_dirs = {
@@ -435,7 +624,8 @@ def main():
     print("=" * 65)
     print(f"  Mosaico  : {os.path.basename(tif_path)}")
     print(f"  Teselas  : {tile_size_m}m  |  Solape: {overlap_m}m")
-    print(f"  Modelo   : {api_cfg.get('model', 'N/A')}")
+    models_str = ", ".join(list(set(c.get("model", "N/A") for c in cfg["_valid_apis"])))
+    print(f"  Modelos  : {models_str} ({len(cfg['_valid_apis'])} API(s) configurada(s))")
     print(f"  Modo     : {'COMPLETO (--full)' if run_full else 'PRUEBA (15 tiles)'}")
     print(f"  Verificación: {verif_cfg.get('modo', 'dos_pasos')}")
     print("=" * 65)
@@ -520,7 +710,7 @@ def main():
     if not tiles_to_process:
         print("\nTodos los tiles ya procesados. Generando outputs finales...")
         if generate_crops:
-            generate_focused_crops(global_buildings, tif_path, output_dirs)
+            generate_focused_crops(global_buildings, tif_path, ref_mosaico_path, output_dirs)
         database.save_all(global_buildings, all_processed_tiles, output_dir,
                           step_lon, step_lat)
         reports.generate_summary(global_buildings, all_processed_tiles, output_dir,
@@ -563,7 +753,7 @@ def main():
         futures = {
             executor.submit(
                 process_tile, t, bounds, step_lon, step_lat, tile_size_lon, tile_size_lat, cols, rows,
-                tif_path, output_dirs["temp"], api_cfg, prompt, prompt_verificacion, verif_cfg
+                tif_path, ref_mosaico_path, output_dirs["temp"], api_cfg, prompt, prompt_verificacion, verif_cfg
             ): t
             for t in tiles_to_process
         }
@@ -611,7 +801,7 @@ def main():
     # ── Post-procesamiento final ──────────────────────────────────────────────
     print("\nDone: Procesamiento de tiles completado.")
     if generate_crops:
-        generate_focused_crops(global_buildings, tif_path, output_dirs)
+        generate_focused_crops(global_buildings, tif_path, ref_mosaico_path, output_dirs)
     database.save_all(global_buildings, all_processed_tiles, output_dir,
                       step_lon, step_lat)
     report_path = reports.generate_summary(

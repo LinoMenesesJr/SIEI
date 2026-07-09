@@ -126,7 +126,48 @@ de la API de OpenAI (`chat/completions` con imágenes en base64). Ejemplos:
 
 ---
 
-## Requisitos
+## Ejecución con Docker (Recomendado)
+
+Para evitar configurar Python y resolver dependencias GIS locales (`GDAL`, `PROJ`), puedes ejecutar SIEI en un contenedor Docker utilizando **Docker Compose**:
+
+### 1. Construir la imagen del contenedor
+```bash
+docker compose build
+```
+
+### 2. Entrar a la consola interactiva de Linux en Docker
+Para entrar directamente a una terminal de Linux (`bash`) dentro del contenedor con todos los archivos de tu proyecto disponibles y correr comandos de forma interactiva:
+```bash
+docker compose run --rm siei bash
+```
+Una vez dentro de la consola del contenedor, puedes correr la herramienta manualmente:
+* **Ver opciones de ayuda**:
+  ```bash
+  python run_analysis.py --help
+  ```
+* **Ejecutar el análisis en modo prueba**:
+  ```bash
+  python run_analysis.py
+  ```
+* **Ejecutar el análisis completo**:
+  ```bash
+  python run_analysis.py --full
+  ```
+
+### 3. Ejecución directa sin entrar a la terminal
+Si prefieres correrlo directamente desde tu terminal local sin entrar a la consola del contenedor:
+* **Modo Prueba**:
+  ```bash
+  docker compose run --rm siei
+  ```
+* **Modo Completo**:
+  ```bash
+  docker compose run --rm siei --full
+  ```
+
+---
+
+## Requisitos (Ejecución Nativa)
 
 - Python 3.10+
 - Las librerías en `requirements.txt`

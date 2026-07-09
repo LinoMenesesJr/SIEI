@@ -1,0 +1,68 @@
+{
+  "apis": [
+    {
+      "name": "API_1",
+      "key": "sk-X8xMHT2339KQQen5Al8f8z6PunQM3kWnoVnPK4xAXchCUnHNqh4elJhlF68Y0yR2",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_2",
+      "key": "sk-cQSKkQbB71gPl50XuulY12YM3QG8hQT3eCJ93iH4RHkAu34uvknxDetVPpiZU5hw",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_3",
+      "key": "sk-2bRaNkoG4WQWZAw1QXZNzTGWQrCMQ3OKsWlBpZIQzlDmCcPfcIjkBBlFcuMUOZxQ",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_4",
+      "key": "sk-AvDZRPLLrBnvqdeoOdY277PjGmKoU2OJhqQgDDFD7wTN6I7dFEJdngjs41VtvOBa",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_5",
+      "key": "sk-ASPSmpJE9Yt1CmxPdOdVXCbkXNtrGcmMtuRu34DFl3NOSDe6vpdAikRnYblaHYxt",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_6",
+      "key": "sk-h1bOhoYXgxwIxWF8Ssbpg0t3e4F7e7EJJ2bJ7fX11REPAMGhEJgjIXB24dQQNYfp",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_7",
+      "key": "sk-R5wPXbG50DPFb2xgOEl35KMpPpISJrU0sd5ZLswNx0ljiaM5qOFHwhRo2bP95zAV",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    },
+    {
+      "name": "API_8",
+      "key": "sk-l0l9dA4wtZdF88oTAVXQwRYtonm36mwe7R49KaiPaiwuanyKVWmAIIJZZOqzA1Uy",
+      "url": "https://opencode.ai/zen/go/v1/chat/completions",
+      "model": "minimax-m3",
+      "temperature": 0.1,
+      "timeout_seconds": 900
+    }
+  ]
+}

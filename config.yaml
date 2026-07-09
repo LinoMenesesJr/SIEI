@@ -25,6 +25,8 @@ tiling:
 
 
 # ── Modelo de Visión ───────────────────────────────────────────────────────────
+# Puedes configurar una única API (usando 'api:') o una lista de APIs (usando 'apis:')
+# para que el sistema rote automáticamente entre ellas a medida que se agoten las cuotas o den errores.
 api:
   key: ""                               # <-- Coloca aquí tu API key
   url: "https://opencode.ai/zen/go/v1/chat/completions"   # Endpoint del proveedor
@@ -33,6 +35,19 @@ api:
   max_workers: 8               # Hilos paralelos de procesamiento
   timeout_seconds: 900          # Timeout por llamada a la API (15 minutos)
   max_retries: 4               # Reintentos ante error de red o rate limit
+
+# Ejemplo de múltiples APIs para rotación (descomenta y configura si lo deseas):
+# apis:
+#   - key: "tu-primera-api-key"
+#     url: "https://opencode.ai/zen/go/v1/chat/completions"
+#     model: "minimax-m3"
+#     temperature: 0.1
+#     timeout_seconds: 900
+#   - key: "tu-segunda-api-key"
+#     url: "https://api.openai.com/v1/chat/completions"
+#     model: "gpt-4o"
+#     temperature: 0.1
+#     timeout_seconds: 900
 
 
 # ── Prompt del sistema ────────────────────────────────────────────────────────

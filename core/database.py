@@ -43,6 +43,19 @@ def add_detections(global_buildings, detections, tile_row, tile_col,
     Retorna la cantidad de edificaciones nuevas agregadas.
     """
     added = 0
+    
+    # Construir índice de rejilla espacial para los edificios existentes
+    lat_avg = (lat_min + lat_max) / 2.0
+    bucket_size_lat = 20.0 / 111000.0
+    cos_lat = math.cos(math.radians(lat_avg))
+    bucket_size_lon = 20.0 / (111000.0 * cos_lat) if cos_lat > 0 else 20.0 / 111000.0
+
+    grid = {}
+    for b in global_buildings:
+        bx = int(b["lon_wgs84"] / bucket_size_lon)
+        by = int(b["lat_wgs84"] / bucket_size_lat)
+        grid.setdefault((bx, by), []).append(b)
+
     for d in detections:
         tipo   = d.get("tipo", "otro")
         estado = d.get("estado", "revision humana")
@@ -57,8 +70,18 @@ def add_detections(global_buildings, detections, tile_row, tile_col,
 
         duplicate_found = False
         if not skip_dedup:
+            # Calcular celda de la rejilla para la nueva posición
+            bx = int(blon / bucket_size_lon)
+            by = int(blat / bucket_size_lat)
+            
+            # Buscar candidatos en la celda y sus 8 vecinas
+            candidates = []
+            for dx in [-1, 0, 1]:
+                for dy in [-1, 0, 1]:
+                    candidates.extend(grid.get((bx + dx, by + dy), []))
+
             # Buscar duplicado cercano
-            for existing in global_buildings:
+            for existing in candidates:
                 dist = _distance_meters(
                     existing["lon_wgs84"], existing["lat_wgs84"], blon, blat
                 )
@@ -76,7 +99,7 @@ def add_detections(global_buildings, detections, tile_row, tile_col,
 
         if not duplicate_found:
             new_id = f"INF_{len(global_buildings) + 1:04d}"
-            global_buildings.append({
+            new_b = {
                 "id_infraestructura": new_id,
                 "tipo":   tipo,
                 "estado": estado,
@@ -88,7 +111,12 @@ def add_detections(global_buildings, detections, tile_row, tile_col,
                 "tile_col": tile_col,
                 "x_regven": 0.0,
                 "y_regven": 0.0,
-            })
+            }
+            global_buildings.append(new_b)
+            # Agregar al índice de rejilla en caliente
+            bx = int(blon / bucket_size_lon)
+            by = int(blat / bucket_size_lat)
+            grid.setdefault((bx, by), []).append(new_b)
             added += 1
 
     return added

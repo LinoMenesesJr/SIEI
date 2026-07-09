@@ -1,0 +1,12 @@
+.git
+resultados/
+temp/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+.dockerignore
+docker-compose.yml
+costos_procesamiento.txt
