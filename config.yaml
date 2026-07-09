@@ -32,7 +32,7 @@ api:
   url: "https://opencode.ai/zen/go/v1/chat/completions"   # Endpoint del proveedor
   model: "minimax-m3"                                      # Modelo a usar (ej: minimax-m3, gpt-4o, claude-3-5-sonnet-20241022)
   temperature: 0.1             # Temperatura del modelo (0.0 = más determinista)
-  max_workers: 8               # Hilos paralelos de procesamiento
+  max_workers: 32               # Hilos paralelos de procesamiento
   timeout_seconds: 900          # Timeout por llamada a la API (15 minutos)
   max_retries: 4               # Reintentos ante error de red o rate limit
 
