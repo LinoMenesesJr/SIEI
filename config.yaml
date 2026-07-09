@@ -136,3 +136,10 @@ prompt_verificacion: |
       }
     ]
   }
+
+# ── Notificaciones de Progreso (Telegram) ──────────────────────────────────────
+telegram:
+  enabled: true
+  token: "8936390850:AAFWy9ocetIBj8csmopYB_9MHuM065l8hcI"
+  chat_id: "1188171990"
+  notify_every_tiles: 15        # Notificar al celular cada N tiles procesados

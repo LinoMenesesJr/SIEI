@@ -24,10 +24,29 @@ from rasterio.warp import calculate_default_transform, reproject, Resampling
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import requests
+
 # Módulos SIEI
 from core import tiling, imagery, vision, database, reports
 
 MOCK_MODE = False
+
+
+def send_telegram_message(cfg, text):
+    """Envía un mensaje de texto al chat de Telegram configurado."""
+    tg_cfg = cfg.get("telegram", {})
+    if not tg_cfg.get("enabled", False):
+        return
+    token = tg_cfg.get("token")
+    chat_id = tg_cfg.get("chat_id")
+    if not token or not chat_id:
+        return
+    try:
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        requests.post(url, json=payload, timeout=10)
+    except Exception as e:
+        print(f"[Telegram Warning] No se pudo enviar el mensaje: {e}")
 
 
 # =============================================================================
@@ -758,6 +777,13 @@ def main():
             for t in tiles_to_process
         }
 
+        # Notificar inicio de procesamiento en Telegram
+        total_tiles = len(tiles_to_process)
+        send_telegram_message(cfg, f"🚀 <b>SIEI - Playa Verde:</b> Iniciando procesamiento de <b>{total_tiles}</b> tiles con 32 hilos en paralelo.")
+
+        completed_tiles_count = 0
+        notify_interval = cfg.get("telegram", {}).get("notify_every_tiles", 15)
+
         for future in tqdm(as_completed(futures), total=len(futures), desc="Tiles"):
             tile_id, tile_info, eval_res, usage, error = future.result()
             r, c, lon_min, lat_min, lon_max, lat_max = tile_info
@@ -798,6 +824,19 @@ def main():
             database.save_all(global_buildings, all_processed_tiles, output_dir,
                               step_lon, step_lat)
 
+            # Notificar progreso de lotes a Telegram
+            completed_tiles_count += 1
+            if completed_tiles_count % notify_interval == 0 or completed_tiles_count == total_tiles:
+                percentage = (completed_tiles_count / total_tiles) * 100
+                prog_msg = (
+                    f"📊 <b>SIEI - Progreso Playa Verde:</b>\n"
+                    f"• Tiles procesados: {completed_tiles_count} / {total_tiles}\n"
+                    f"• Progreso: {percentage:.1f}%\n"
+                    f"• Detecciones totales: {len(global_buildings)}\n"
+                    f"• Costo acumulado estimado: ${cumulative_cost:.4f} USD"
+                )
+                send_telegram_message(cfg, prog_msg)
+
     # ── Post-procesamiento final ──────────────────────────────────────────────
     print("\nDone: Procesamiento de tiles completado.")
     if generate_crops:
@@ -808,6 +847,15 @@ def main():
         global_buildings, all_processed_tiles, output_dir,
         tif_path, tile_size_m, cumulative_cost
     )
+
+    # Notificación de finalización exitosa en Telegram
+    success_msg = (
+        f"✅ <b>SIEI - ¡Análisis Finalizado con Éxito!</b>\n"
+        f"• Edificaciones detectadas: <b>{len(global_buildings)}</b>\n"
+        f"• Costo total estimado: <b>${cumulative_cost:.4f} USD</b>\n"
+        f"• Carpeta de resultados: <code>{output_dir}</code>"
+    )
+    send_telegram_message(cfg, success_msg)
 
     print("\n" + "=" * 65)
     print("  SIEI - Analisis completado")
