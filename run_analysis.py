@@ -382,11 +382,10 @@ def process_tile(tile_info, bounds, step_lon, step_lat, tile_size_lon, tile_size
                 target_size=(256, 256)
             )
             
-            # Recortar la de dron (después) de forma local a partir de la imagen 3x3 de contexto ya descargada
-            ok_post_f = imagery.crop_local_subimage(
-                post_3x3_path, v3_lon_min, v3_lat_min, v3_lon_max, v3_lat_max,
-                post_focus_path, b_lon_min, b_lat_min, b_lon_max, b_lat_max,
-                target_size=(256, 256)
+            # Recortar la de dron (después) de forma local desde el mosaico TIF original a resolución nativa
+            ok_post_f = imagery.crop_drone_tile(
+                tif_path, b_lon_min, b_lat_min, b_lon_max, b_lat_max,
+                post_focus_path, target_size=(256, 256)
             )
 
             if not ok_ref_f or not ok_post_f:

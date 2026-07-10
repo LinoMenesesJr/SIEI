@@ -271,7 +271,8 @@ def download_full_reference_mosaico(bounds, output_path, max_zoom=19):
                 lon_min, lat_min, lon_max, lat_max,
                 output_path,
                 zoom=selected_zoom,
-                source=provider
+                source=provider,
+                ll=True
             )
             print(f"[Referencia ESRI] Mosaico de referencia guardado localmente: {output_path}")
             return True
