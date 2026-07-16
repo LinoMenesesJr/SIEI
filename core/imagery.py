@@ -44,6 +44,7 @@ def download_esri_reference(lon_min, lat_min, lon_max, lat_max,
     tile_3857_xmin, tile_3857_ymin, tile_3857_xmax, tile_3857_ymax = gdf_3857.total_bounds
 
     providers = [
+        ("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Google Satellite"),
         (ctx.providers.Esri.WorldImagery, "ESRI World Imagery"),
         (ctx.providers.OpenStreetMap.Mapnik, "OpenStreetMap"),
     ]
@@ -250,16 +251,17 @@ def download_full_reference_mosaico(bounds, output_path, max_zoom=19):
     selected_zoom = max_zoom
     for zoom in range(max_zoom, 12, -1):
         try:
-            num_tiles = ctx.howmany(lon_min, lat_min, lon_max, lat_max, zoom)
-            if num_tiles <= 100:
+            num_tiles = ctx.howmany(lon_min, lat_min, lon_max, lat_max, zoom, verbose=False, ll=True)
+            if num_tiles <= 250:
                 selected_zoom = zoom
                 break
         except Exception:
             continue
             
-    print(f"[Referencia ESRI] Descargando mosaico completo de satélite a zoom {selected_zoom}...")
+    print(f"[Referencia Satélite] Descargando mosaico completo de satélite a zoom {selected_zoom}...")
     
     providers = [
+        ("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Google Satellite"),
         (ctx.providers.Esri.WorldImagery, "ESRI World Imagery"),
         (ctx.providers.OpenStreetMap.Mapnik, "OpenStreetMap")
     ]
@@ -290,9 +292,15 @@ def crop_local_reference_tile(ref_tif_path, lon_min, lat_min, lon_max, lat_max,
     en coordenadas WGS84 y la guarda como PNG (sin normalizar bandas,
     preservando los colores originales).
     """
-    tile_geom = box(lon_min, lat_min, lon_max, lat_max)
-
     with rasterio.open(ref_tif_path) as src:
+        # Reproyectar el box si el CRS del raster no es EPSG:4326
+        if src.crs and src.crs.to_epsg() != 4326:
+            gdf_wgs84 = gpd.GeoDataFrame(geometry=[box(lon_min, lat_min, lon_max, lat_max)], crs="EPSG:4326")
+            gdf_target = gdf_wgs84.to_crs(src.crs)
+            tile_geom = gdf_target.geometry.iloc[0]
+        else:
+            tile_geom = box(lon_min, lat_min, lon_max, lat_max)
+
         try:
             out_image, _ = rasterio_mask(src, [tile_geom], crop=True)
         except ValueError:

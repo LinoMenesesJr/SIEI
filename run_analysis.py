@@ -541,6 +541,21 @@ def main():
          if a == "--key" and i + 1 < len(sys.argv)),
         None
     )
+    cli_coords = next(
+        (sys.argv[i + 1] for i, a in enumerate(sys.argv)
+         if a == "--coords" and i + 1 < len(sys.argv)),
+        None
+    )
+    cli_model = next(
+        (sys.argv[i + 1] for i, a in enumerate(sys.argv)
+         if a == "--model" and i + 1 < len(sys.argv)),
+        None
+    )
+    cli_output = next(
+        (sys.argv[i + 1] for i, a in enumerate(sys.argv)
+         if a == "--output" and i + 1 < len(sys.argv)),
+        None
+    )
 
     # ── Carga de configuración ────────────────────────────────────────────────
     config_dir = os.path.dirname(os.path.abspath(config_path))
@@ -566,6 +581,8 @@ def main():
     for api_item in cfg.get("_valid_apis", []):
         key = api_item.get("key", "")
         if key and key != "sk-tu-api-key-aqui":
+            if cli_model:
+                api_item["model"] = cli_model
             final_valid_apis.append(api_item)
 
     if not final_valid_apis:
@@ -577,6 +594,9 @@ def main():
 
     cfg["_valid_apis"] = final_valid_apis
 
+    if cli_output:
+        cfg["output_dir"] = cli_output
+
     tif_path   = resolve_tif_path(cfg, config_dir)
     output_dir = cfg.get("output_dir", "resultados")
     if not os.path.isabs(output_dir):
@@ -585,6 +605,7 @@ def main():
     # Auto-reproyección en caso de no estar en WGS84 (EPSG:4326)
     temp_dir = os.path.join(output_dir, "temp")
     tif_path = check_and_reproject_tif(tif_path, temp_dir)
+    os.makedirs(temp_dir, exist_ok=True)
 
     # ── Descargar mosaico de referencia completo ──────────────────────────────
     ref_mosaico_path = os.path.join(temp_dir, "referencia_completa.tif")
@@ -714,6 +735,52 @@ def main():
 
     tiles_to_process = [t for t in active_tiles if (t[0], t[1]) not in processed_set]
 
+    if cli_coords:
+        try:
+            lat_target, lon_target = map(float, cli_coords.split(","))
+            found_tile = None
+            for t in active_tiles:
+                r, c, lon_min, lat_min, lon_max, lat_max = t
+                if lon_min <= lon_target <= lon_max and lat_min <= lat_target <= lat_max:
+                    found_tile = t
+                    break
+            if not found_tile:
+                # Buscar el tile activo más cercano
+                min_dist = float("inf")
+                for t in active_tiles:
+                    r, c, lon_min, lat_min, lon_max, lat_max = t
+                    tile_lon_mid = (lon_min + lon_max) / 2.0
+                    tile_lat_mid = (lat_min + lat_max) / 2.0
+                    dist = (tile_lon_mid - lon_target)**2 + (tile_lat_mid - lat_target)**2
+                    if dist < min_dist:
+                        min_dist = dist
+                        found_tile = t
+            if found_tile:
+                center_r, center_c = found_tile[0], found_tile[1]
+                print(f"\n[Modo Coordenadas] Encontrado tile central (Fila {center_r}, Columna {center_c}) para {cli_coords}")
+                
+                # Ordenar todos los active_tiles por distancia cuadrática en grid al tile central
+                active_tiles_sorted = sorted(
+                    active_tiles,
+                    key=lambda t: (t[0] - center_r)**2 + (t[1] - center_c)**2
+                )
+                
+                # Tomar los 30 más cercanos
+                tiles_to_process = active_tiles_sorted[:30]
+                print(f"[Modo Coordenadas] Seleccionados los {len(tiles_to_process)} tiles activos más cercanos alrededor de Fila {center_r}, Col {center_c}")
+                
+                # Forzar reprocesamiento si ya existían en el conjunto de procesados
+                for tile in tiles_to_process:
+                    if (tile[0], tile[1]) in processed_set:
+                        processed_set.remove((tile[0], tile[1]))
+                        processed_list = [p for p in processed_list if not (p[0] == tile[0] and p[1] == tile[1])]
+            else:
+                print(f"\n[ERROR] No se encontró ningún tile activo para las coordenadas {cli_coords}")
+                sys.exit(1)
+        except Exception as e:
+            print(f"[ERROR] Error al procesar --coords: {e}")
+            sys.exit(1)
+
     # Reconstruir geometrías de tiles ya procesados
     all_processed_tiles = [
         (t[0], t[1], *tiling.get_tile_bounds(
@@ -778,7 +845,8 @@ def main():
 
         # Notificar inicio de procesamiento en Telegram
         total_tiles = len(tiles_to_process)
-        send_telegram_message(cfg, f"🚀 <b>SIEI - Playa Verde:</b> Iniciando procesamiento de <b>{total_tiles}</b> tiles con 32 hilos en paralelo.")
+        mosaico_name = os.path.basename(tif_path).replace(".tif", "").replace("MOSAICO_", "").replace("Mosaico_", "")
+        send_telegram_message(cfg, f"🚀 <b>SIEI - {mosaico_name}:</b> Iniciando procesamiento de <b>{total_tiles}</b> tiles con 32 hilos en paralelo.")
 
         completed_tiles_count = 0
         notify_interval = cfg.get("telegram", {}).get("notify_every_tiles", 15)
@@ -828,7 +896,7 @@ def main():
             if completed_tiles_count % notify_interval == 0 or completed_tiles_count == total_tiles:
                 percentage = (completed_tiles_count / total_tiles) * 100
                 prog_msg = (
-                    f"📊 <b>SIEI - Progreso Playa Verde:</b>\n"
+                    f"📊 <b>SIEI - Progreso {mosaico_name}:</b>\n"
                     f"• Tiles procesados: {completed_tiles_count} / {total_tiles}\n"
                     f"• Progreso: {percentage:.1f}%\n"
                     f"• Detecciones totales: {len(global_buildings)}\n"
@@ -849,7 +917,7 @@ def main():
 
     # Notificación de finalización exitosa en Telegram
     success_msg = (
-        f"✅ <b>SIEI - ¡Análisis Finalizado con Éxito!</b>\n"
+        f"✅ <b>SIEI - ¡Análisis de {mosaico_name} Finalizado con Éxito!</b>\n"
         f"• Edificaciones detectadas: <b>{len(global_buildings)}</b>\n"
         f"• Costo total estimado: <b>${cumulative_cost:.4f} USD</b>\n"
         f"• Carpeta de resultados: <code>{output_dir}</code>"

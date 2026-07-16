@@ -186,8 +186,8 @@ def call_vision_model(ref_b64, post_b64, prompt, cfg, main_cfg=None):
             is_rate_limit = (status_code == 429) or ("429" in last_error)
             is_permanent = (status_code in [401, 403]) or ("401" in last_error) or ("403" in last_error)
 
-            # Notificar error a Telegram
-            if main_cfg and main_cfg.get("telegram", {}).get("enabled", False):
+            # Notificar error a Telegram (excluyendo advertencias de Rate Limit que el rotador maneja en silencio)
+            if main_cfg and main_cfg.get("telegram", {}).get("enabled", False) and not is_rate_limit:
                 try:
                     tg_token = main_cfg["telegram"]["token"]
                     tg_chat_id = main_cfg["telegram"]["chat_id"]
@@ -211,7 +211,7 @@ def call_vision_model(ref_b64, post_b64, prompt, cfg, main_cfg=None):
                 old_active = active_cfg
                 cfg.mark_failed(active_cfg, is_permanent=is_permanent)
                 new_active = cfg.get_current_config()
-                if old_active is not new_active and main_cfg and main_cfg.get("telegram", {}).get("enabled", False):
+                if old_active is not new_active and main_cfg and main_cfg.get("telegram", {}).get("enabled", False) and is_permanent:
                     try:
                         tg_token = main_cfg["telegram"]["token"]
                         tg_chat_id = main_cfg["telegram"]["chat_id"]
